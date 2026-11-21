@@ -4143,7 +4143,11 @@ async function startHlsTranscode(item, startSec = 0) {
 // Keyed by `${userId}:${mediaId}`. Refreshed on every /progress POST (already sent every
 // 5s by the player), so "currently watching" is just "heartbeat seen recently".
 const _activeSessions = new Map();
-const SESSION_STALE_MS = 20000; // no heartbeat for 20s = session considered ended
+// No heartbeat for 75 s = session considered ended. The Android/TV app reports progress every
+// 30 s (the web player more often), so this must be well above 30 s or app sessions flicker in
+// and out (and the "started" webhook fires again on every report). Players that close normally
+// call /api/media/:id/stop, which ends the session at once.
+const SESSION_STALE_MS = 75000;
 
 // Keyed by `${userId}:${mediaId}`. Refreshed on every byte-range request to the download
 // endpoint, so we can show live progress (bytes served vs. total) without the app polling.

@@ -33,7 +33,8 @@ function keyMatches(expected, provided) {
 
 // sessions: values of _activeSessions; transcodingIds: Set of media ids with a running DASH
 // transcode; lastSample: newest system-stats sample (or undefined). Only whitelisted fields
-// are copied, so IP addresses, user ids and devices never leave the server through this.
+// are copied, so IP addresses, user ids and user-agent strings never leave the server through
+// this (only a coarse client type such as "Edge" or "Android-app", see clientLabel).
 // Picture/sound quality for one session, from the media item's stored fields (no I/O here).
 // source = the file; output = what the viewer actually gets (direct = same as source;
 // transcode = H.264, 4K HDR scaled to 1080p and tone mapped to SDR, audio AAC 2.0).
@@ -76,6 +77,13 @@ function qualityOf(item, method) {
   return { source, output };
 }
 
+// describeClient() label ("💻 Edge", "📱 Android-app") -> plain type without the icon, or null.
+function clientLabel(device) {
+  if (typeof device !== "string") return null;
+  const t = device.replace(/^[^\p{L}]+/u, "").trim();
+  return t && !/^okänd/i.test(t) ? t.slice(0, 40) : null;
+}
+
 function buildHaStats(sessions, transcodingIds, lastSample, now, itemsById) {
   const watching = (sessions || [])
     .map(s => ({
@@ -84,6 +92,7 @@ function buildHaStats(sessions, transcodingIds, lastSample, now, itemsById) {
       type: s.type || "unknown",
       progress_pct: s.duration > 0 ? Math.min(100, Math.round((s.position / s.duration) * 100)) : 0,
       method: transcodingIds && transcodingIds.has(s.mediaId) ? "transcode" : "direct",
+      client: clientLabel(s.device),
       started_at: s.startedAt ? new Date(s.startedAt).toISOString() : null,
       quality: qualityOf(itemsById && itemsById.get ? itemsById.get(s.mediaId) : null, transcodingIds && transcodingIds.has(s.mediaId) ? "transcode" : "direct"),
       // Public TMDB poster only (never a local or signed URL)
@@ -103,4 +112,4 @@ function buildHaStats(sessions, transcodingIds, lastSample, now, itemsById) {
   };
 }
 
-module.exports = { haStatsKey, bearerFromHeader, keyMatches, buildHaStats, qualityOf, MIN_KEY_LENGTH };
+module.exports = { haStatsKey, bearerFromHeader, keyMatches, buildHaStats, qualityOf, clientLabel, MIN_KEY_LENGTH };
