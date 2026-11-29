@@ -799,3 +799,18 @@ main#appMain {
   .sb-item { padding: 8px 14px; font-size: 13px; }
   .grid-wrap, .search-wrap, .settings-wrap { padding: 16px; }
 }
+
+/* Subtitles in the web player (custom overlay, see startSubtitleOverlay in app.js). Without this they
+   inherited the normal UI font size and were tiny on TVs. Size follows the screen height
+   (about 4.5 % of it, like common streaming services), with a readable outline and no box. */
+#sv-subtitle-overlay .sv-sub-text {
+  display: inline-block;
+  font-size: clamp(18px, 4.5vh, 160px);
+  line-height: 1.25;
+  font-weight: 600;
+  color: #fff;
+  text-shadow: 0 0 4px #000, 0 0 2px #000, 2px 2px 3px rgba(0, 0, 0, 0.9);
+  background: rgba(0, 0, 0, 0.35);
+  padding: 0.08em 0.35em;
+  border-radius: 0.15em;
+}

@@ -3550,11 +3550,46 @@ async function getDuration(item) {
 // Capability is checked once at startup (detectHdrTonemapSupport, further down) and cached.
 let _hdrTonemapCap = { available: false, reason: "inte kontrollerad" };
 
+// Optional fine tuning in <data dir>/hdr-tuning.json, read again at EVERY transcode start, so a
+// change applies on the next play/seek without restarting the server. Missing file = defaults.
+// Only whitelisted libplacebo options with range-checked values are used (nothing else can reach
+// the filter string). Example: { "tonemapping": "spline", "brightness": -0.05, "saturation": 1.05 }
+const HDR_TUNING_PATH = path.join(DATA_DIR, "hdr-tuning.json");
+const HDR_TUNING_ENUMS = {
+  tonemapping: ["auto", "clip", "st2094-40", "st2094-10", "bt.2390", "bt.2446a", "spline", "reinhard", "mobius", "hable", "gamma", "linear"],
+  gamut_mode: ["clip", "perceptual", "relative", "saturation", "absolute", "desaturate", "darken", "warn", "linear"]
+};
+const HDR_TUNING_NUMS = {
+  tonemapping_param: [0, 100], brightness: [-1, 1], contrast: [0, 4], saturation: [0, 4], gamma: [0.1, 4],
+  contrast_recovery: [0, 3], contrast_smoothness: [1, 32], percentile: [90, 100], smoothing_period: [0, 1000]
+};
+const HDR_TUNING_BOOLS = ["peak_detect", "deband"];
+function readHdrTuning() {
+  let raw;
+  try { raw = JSON.parse(fs.readFileSync(HDR_TUNING_PATH, "utf8")); }
+  catch(e) { if (e.code !== "ENOENT") console.log(`[HDR] hdr-tuning.json ignoreras (${(e.message || "").split("\n")[0]})`); return {}; }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [k, list] of Object.entries(HDR_TUNING_ENUMS)) if (list.includes(raw[k])) out[k] = raw[k];
+  for (const [k, [lo, hi]] of Object.entries(HDR_TUNING_NUMS)) {
+    const v = raw[k];
+    if (typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi) out[k] = Math.round(v * 1000) / 1000;
+  }
+  for (const k of HDR_TUNING_BOOLS) if (typeof raw[k] === "boolean") out[k] = raw[k] ? 1 : 0;
+  return out;
+}
+
 // Shared by the HLS and DASH paths. targetW is the output width (height follows, kept even).
-function buildHdrTonemapChain(targetW) {
+// useTuning=false (startup self-test) always uses the plain defaults.
+function buildHdrTonemapChain(targetW, useTuning = true) {
+  const t = useTuning ? readHdrTuning() : {};
+  const tonemapping = t.tonemapping || "bt.2390";
+  delete t.tonemapping;
+  const extra = Object.entries(t).map(([k, v]) => `:${k}=${v}`).join("");
+  if (useTuning && extra) console.log(`[HDR] finjustering: tonemapping=${tonemapping}${extra.replace(/:/g, " ")}`);
   return {
     inputArgs: ["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"],
-    filter: `hwupload,libplacebo=w=${targetW}:h=-2:tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,hwdownload,format=yuv420p`
+    filter: `hwupload,libplacebo=w=${targetW}:h=-2:tonemapping=${tonemapping}${extra}:colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv:format=yuv420p,hwdownload,format=yuv420p`
   };
 }
 
@@ -8717,7 +8752,7 @@ function detectHdrTonemapSupport() {
     const { execFileSync } = require("child_process");
     const filters = execFileSync(getFfmpegPath(), ["-hide_banner", "-filters"], { timeout: 10000, encoding: "utf8" });
     if (!/\blibplacebo\b/.test(filters)) return fail("ffmpeg saknar filtret libplacebo");
-    const chain = buildHdrTonemapChain(320);
+    const chain = buildHdrTonemapChain(320, false);
     try {
       execFileSync(getFfmpegPath(), [
         "-hide_banner", "-loglevel", "error",
