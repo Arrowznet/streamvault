@@ -141,6 +141,8 @@ function _getScrollContainer() {
 document.addEventListener("scroll", () => {
   clearTimeout(_scrollSaveTimer);
   _scrollSaveTimer = setTimeout(() => {
+    // Skip while the page is still loading (spinner): that "0" is not where the person was.
+    if (document.querySelector(".section.active .spinner-wrap")) return;
     _scrollPositions[window.location.pathname] = _getScrollContainer().scrollTop;
   }, 150);
 }, { passive: true, capture: true }); // capture:true so this catches scroll events on #appMain too, which don't bubble to document
@@ -238,17 +240,39 @@ async function resolveAndRenderPath(path) {
   return switchSection("home", true);
 }
 
+// Restores a saved scroll position once the page is actually tall enough. Some views (library
+// grids, "Filmer") are rendered by an async fetch that resolveAndRenderPath does not wait for,
+// so a single fixed delay often ran while the spinner was still showing and the position got
+// clamped to the top. This retries for up to ~5 s until the content is tall enough, and stops
+// as soon as the person scrolls/touches themselves or navigates elsewhere.
+let _scrollRestoreToken = 0;
+function restoreScrollPosition(path, saved) {
+  const token = ++_scrollRestoreToken;
+  const el = _getScrollContainer();
+  if (typeof saved !== "number" || saved <= 0) { el.scrollTop = 0; return; }
+  let userMoved = false;
+  const stop = () => { userMoved = true; };
+  const opts = { passive: true, capture: true, once: true };
+  ["wheel", "touchstart", "keydown", "mousedown"].forEach(ev => window.addEventListener(ev, stop, opts));
+  const cleanup = () => ["wheel", "touchstart", "keydown", "mousedown"].forEach(ev => window.removeEventListener(ev, stop, opts));
+  const started = Date.now();
+  const attempt = () => {
+    if (token !== _scrollRestoreToken || userMoved || window.location.pathname !== path) return cleanup();
+    const maxTop = el.scrollHeight - el.clientHeight;
+    const loading = !!document.querySelector(".section.active .spinner-wrap");
+    if (!loading && maxTop >= saved - 2) { el.scrollTop = saved; return setTimeout(() => { if (token === _scrollRestoreToken && !userMoved && Math.abs(el.scrollTop - saved) > 2 && el.scrollHeight - el.clientHeight >= saved - 2) el.scrollTop = saved; cleanup(); }, 250); }
+    if (Date.now() - started > 5000) { if (!loading) el.scrollTop = Math.min(saved, Math.max(0, maxTop)); return cleanup(); }
+    setTimeout(attempt, 60);
+  };
+  setTimeout(attempt, 30);
+}
+
 window.addEventListener("popstate", () => {
   const path = window.location.pathname;
-  resolveAndRenderPath(path).then(() => {
-    // Small delay so the newly-rendered content (images, cast rows, etc.) has settled into
-    // its final height before we scroll — otherwise a still-loading page can be shorter than
-    // the saved position, and the scroll silently clamps to the bottom instead.
-    const saved = _scrollPositions[path];
-    setTimeout(() => {
-      _getScrollContainer().scrollTop = typeof saved === "number" ? saved : 0;
-    }, 80);
-  });
+  // Read the saved position BEFORE re-rendering: the re-render briefly shows a spinner, and the
+  // debounced scroll listener would otherwise overwrite this path's position with 0.
+  const saved = _scrollPositions[path];
+  resolveAndRenderPath(path).then(() => restoreScrollPosition(path, saved));
 });
 
 async function showApp() {
