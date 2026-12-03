@@ -2049,8 +2049,43 @@ function buildCastScroll(cast, scrollId) {
   </div>`;
 }
 
+// ── A–Ö SORTING ──────────────────────────────────────────────────────────────
+// Title used for sorting: a leading "The", "A" or "An" is ignored (like Plex/Netflix), so
+// "The Mighty Ducks" sorts under M. Comparison is case-insensitive and numeric ("2" < "10").
+function sortTitle(t) { return String(t || "").replace(/^(the|a|an)\s+/i, "").trim(); }
+const _azCmp = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+// A–Ö with film series kept together: films in the same TMDB collection are placed where the
+// collection's EARLIEST film (in this list) sorts, and in release order within the series
+// (Harry Potter 2001 → 2011, Bad Boys 1995 → 2024). Films without a collection sort as usual.
+// Each item gets _az = the letter it is filed under (used by the A–Ö jump bars).
+function sortAZ(items) {
+  const first = new Map();
+  for (const it of items) {
+    if (!it.collection_id || it.type === "tvshow") continue;
+    const g = first.get(it.collection_id);
+    if (!g || (it.year || 9999) < (g.year || 9999) || ((it.year || 9999) === (g.year || 9999) && _azCmp(sortTitle(it.title), sortTitle(g.title)) < 0)) first.set(it.collection_id, it);
+  }
+  const keyOf = it => { const g = it.collection_id && it.type !== "tvshow" ? first.get(it.collection_id) : null; return sortTitle((g || it).title); };
+  for (const it of items) { const c = keyOf(it).charAt(0).toUpperCase(); it._az = /[A-Z]/.test(c) ? c : "#"; }
+  return items.sort((a, b) => {
+    const c = _azCmp(keyOf(a), keyOf(b));
+    if (c) return c;
+    const ca = a.type !== "tvshow" && a.collection_id ? String(a.collection_id) : "", cb = b.type !== "tvshow" && b.collection_id ? String(b.collection_id) : "";
+    if (ca !== cb) return ca < cb ? -1 : 1;
+    if (ca) return (a.year || 9999) - (b.year || 9999) || _azCmp(sortTitle(a.title), sortTitle(b.title));
+    return _azCmp(sortTitle(a.title), sortTitle(b.title));
+  });
+}
+// Writes each item's _az letter onto its rendered card (same order), for scrollToLetter.
+function markAzLetters(grid, items) {
+  if (!grid) return;
+  const cards = grid.querySelectorAll(".mcard");
+  if (cards.length !== items.length) return;
+  cards.forEach((card, i) => { if (items[i] && items[i]._az) card.dataset.az = items[i]._az; });
+}
+
 function buildAbcNav(items) {
-  const letters = new Set(items.map(i => (i.title||"").replace(/^(the |a |an )/i,"")[0]?.toUpperCase()).filter(Boolean));
+  const letters = new Set(items.map(i => i._az || (i.title||"").replace(/^(the |a |an )/i,"")[0]?.toUpperCase()).filter(Boolean));
   const all = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
   return `<div class="abc-nav">${all.map(l => {
     const hasItems = l === "#"
@@ -2066,7 +2101,7 @@ function scrollToLetter(letter) {
   const cards = grid.querySelectorAll(".mcard");
   for (const card of cards) {
     const title = card.querySelector(".mcard-title")?.textContent?.replace(/^(the |a |an )/i,"") || "";
-    const firstChar = title[0]?.toUpperCase();
+    const firstChar = card.dataset.az || title[0]?.toUpperCase();
     const matches = letter === "#" ? !/[A-Z]/.test(firstChar) : firstChar === letter;
     if (matches) {
       card.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2503,7 +2538,7 @@ async function loadLibraryView(libId, libName, libType) {
       return;
     }
     const data = await API.get(`/libraries/${libId}/contents`);
-    const items = data.items || [];
+    const items = sortAZ(data.items || []);
     const genreSet = new Set();
     items.forEach(i => (i.genres || []).forEach(g => genreSet.add(g)));
     const sortedGenres = [...genreSet].sort((a, b) => a.localeCompare(b));
@@ -2532,6 +2567,7 @@ async function loadLibraryView(libId, libName, libType) {
         </div>
       </div>
       ${buildAbcNav(items)}`;
+    markAzLetters(document.getElementById("lib-grid"), items);
     sec.dataset.items = JSON.stringify(items);
   } catch(e) {
     sec.innerHTML = `<div class="empty"><div class="empty-icon">⚠️</div><h3>Kunde inte ladda</h3><p>${e.message}</p></div>`;
@@ -2703,12 +2739,13 @@ function filterLibraryView() {
   if (q) items = items.filter(m => (m.title||"").toLowerCase().includes(q) || String(m.year||"").includes(q));
   if (genre) items = items.filter(m => (m.genres || []).includes(genre));
   if (subLang) items = items.filter(m => ((m.cached_subtitle_langs && m.cached_subtitle_langs.length ? m.cached_subtitle_langs : m.episode_subtitle_langs) || []).includes(subLang));
-  if (sort === "title" || sort === "genre") items.sort((a,b) => (a.title||"").localeCompare(b.title||""));
+  if (sort === "title" || sort === "genre") sortAZ(items);
   else if (sort === "year") items.sort((a,b) => (b.year||0)-(a.year||0));
   else if (sort === "rating") items.sort((a,b) => (b.rating||0)-(a.rating||0));
   document.getElementById("lib-grid").innerHTML = items.length
     ? items.map(i => buildCard(i)).join("")
     : '<div style="color:var(--muted);font-size:14px;padding:20px 0">Inga träffar</div>';
+  if (sort === "title" || sort === "genre") markAzLetters(document.getElementById("lib-grid"), items);
 }
 
 async function loadHome() {
@@ -2824,13 +2861,14 @@ async function loadMediaSection(sectionType) {
 
     for (const lib of relevantLibs) {
       const data = libraryContentsCache[lib.id];
+      sortAZ(data.items);
       html += `
         <div class="section-group" data-lib="${lib.id}" data-type="${sectionType}">
           <div class="row-header" style="margin-bottom:14px">
             <span class="row-title">📁 ${esc(lib.name)}</span>
             <span class="row-count">${data.items.length} ${sectionType === "movies" ? "titlar" : "serier"}</span>
           </div>
-          <div class="media-grid lib-grid-${lib.id}" data-items='${esc(JSON.stringify(data.items.map(i => ({ id: i.id, title: i.title, year: i.year, rating: i.rating, poster_url: i.poster_url, type: i.type, added_at: i.added_at, genres: i.genres || [], cached_subtitle_langs: (i.cached_subtitle_langs && i.cached_subtitle_langs.length ? i.cached_subtitle_langs : i.episode_subtitle_langs) || [] }))))}'>
+          <div class="media-grid lib-grid-${lib.id}" data-items='${esc(JSON.stringify(data.items.map(i => ({ id: i.id, title: i.title, year: i.year, rating: i.rating, poster_url: i.poster_url, type: i.type, collection_id: i.collection_id || null, _az: i._az, added_at: i.added_at, genres: i.genres || [], cached_subtitle_langs: (i.cached_subtitle_langs && i.cached_subtitle_langs.length ? i.cached_subtitle_langs : i.episode_subtitle_langs) || [] }))))}'>
             ${data.items.map(i => buildCard(i)).join("")}
           </div>
         </div>`;
@@ -2849,7 +2887,7 @@ function jumpToLetter(sectionType, letter) {
     if (!grid) continue;
     const items = JSON.parse(grid.getAttribute("data-items") || "[]");
     const match = items.find(i => {
-      const title = (i.title || "").replace(/^(the |a |an )/i, "").trim().toUpperCase();
+      const title = (i._az || (i.title || "").replace(/^(the |a |an )/i, "").trim()).toUpperCase();
       if (letter === "#") return /^[^A-Z]/.test(title);
       return title.startsWith(letter);
     });
@@ -2891,7 +2929,7 @@ function filterMediaSection(sectionType) {
     if (q) items = items.filter(i => (i.title || "").toLowerCase().includes(q));
     if (genre) items = items.filter(i => (i.genres || []).includes(genre));
     if (subLang) items = items.filter(i => ((i.cached_subtitle_langs && i.cached_subtitle_langs.length ? i.cached_subtitle_langs : i.episode_subtitle_langs) || []).includes(subLang));
-    if (sort === "title" || sort === "genre") items.sort((a, b) => a.title.localeCompare(b.title));
+    if (sort === "title" || sort === "genre") sortAZ(items);
     else if (sort === "year") items.sort((a, b) => (b.year || 0) - (a.year || 0));
     else if (sort === "rating") items.sort((a, b) => (b.rating || 0) - (a.rating || 0));
     grid.innerHTML = items.map(i => buildCard(i)).join("") ||
