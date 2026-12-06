@@ -1478,6 +1478,40 @@ app.get("/api/ha/stats", async (req, res) => {
   res.json(buildHaStats(sessions, new Set(activeDashTranscodes.keys()), _systemStatsBuffer[_systemStatsBuffer.length - 1], Date.now(), itemsById));
 });
 
+// Read-only library view for a home dashboard (posters, titles, descriptions). Off unless
+// config.ha_library_key is set (>= 32 chars, separate from ha_stats_key); answers only
+// local-network callers with "Authorization: Bearer <key>". See haLibrary.js for the fields.
+const { libraryInfo, libraryQuery, buildLibraryList, libraryDetail } = require("./haLibrary");
+function haLibraryAuth(req, res) {
+  const key = haStatsKey(config.ha_library_key);
+  if (!key || !isLocalRequestIp(req.ip)) { res.status(404).json({ error: "Hittades inte" }); return false; }
+  if (!keyMatches(key, bearerFromHeader(req.headers.authorization))) { res.status(401).json({ error: "Ej autentiserad" }); return false; }
+  res.set("Cache-Control", "no-store");
+  return true;
+}
+app.get("/api/ha/library", async (req, res) => {
+  if (!haLibraryAuth(req, res)) return;
+  try {
+    const opts = libraryQuery(req.query);
+    const libraries = libraryInfo(config.libraries);
+    if (opts.library) {
+      const lib = libraries.find(l => l.id === opts.library);
+      if (!lib) return res.json({ items: [], total: 0, offset: 0, limit: opts.limit, libraries });
+      opts.type = lib.type;
+    }
+    res.json({ ...buildLibraryList(await dbFind(db.media, { type: opts.type }), opts), libraries });
+  } catch (e) { res.status(500).json({ error: "Kunde inte läsa biblioteket" }); }
+});
+app.get("/api/ha/library/:id", async (req, res) => {
+  if (!haLibraryAuth(req, res)) return;
+  try {
+    const item = await dbFindOne(db.media, { _id: String(req.params.id) });
+    if (!item || (item.type !== "movie" && item.type !== "tvshow")) return res.status(404).json({ error: "Hittades inte" });
+    const episodes = item.type === "tvshow" ? await dbFind(db.media, { parent_id: item._id }) : [];
+    res.json(libraryDetail(item, episodes));
+  } catch (e) { res.status(500).json({ error: "Kunde inte läsa biblioteket" }); }
+});
+
 // First audio stream of a file (codec, profile, channels), read once with ffprobe (15 s limit,
 // background, one at a time per item) and stored on the media item as audio_info. Used only for
 // the Home Assistant quality line. A failure is not stored, so a later poll tries again.
@@ -6763,7 +6797,7 @@ app.get("/api/public-config", requireAuth, (req, res) => {
 });
 
 app.get("/api/config", requireAdmin, (req, res) => {
-  const s={...config}; delete s.jwt_secret; delete s.ha_stats_key; res.json(s);
+  const s={...config}; delete s.jwt_secret; delete s.ha_stats_key; delete s.ha_library_key; res.json(s);
 });
 
 app.patch("/api/config", requireAdmin, (req, res) => {
