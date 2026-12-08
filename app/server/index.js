@@ -1514,15 +1514,25 @@ app.get("/api/ha/library/:id", async (req, res) => {
 
 // Read-only live-TV channel list for the dashboard (id, name, logo, group, EPG now/next). Same key
 // and local-only rule as /api/ha/library. Never the stream address or anything from the provider's
-// login: see haLive.js. Provider order, dividers left out, live channels only.
-const { liveQuery, pickLivePage, liveGroups, nowNext, liveChannel } = require("./haLive");
+// login: see haLive.js. Provider order, dividers left out, live channels only. Grouped like the web
+// (country, else group-title; groups A-Z). If config.ha_live_user names a user, that user's chosen
+// TV groups (iptv_group_filter / iptv_visible_groups) apply; the user record itself is never returned.
+const { liveQuery, groupedLive, pickLivePage, nowNext, liveChannel } = require("./haLive");
 app.get("/api/ha/live", async (req, res) => {
   if (!haLibraryAuth(req, res)) return;
   try {
     const opts = liveQuery(req.query);
     if (!config.iptv_enabled) return res.json({ channels: [], total: 0, offset: opts.offset, limit: opts.limit, groups: [] });
     const divNames = dividerNames(config.iptv_divider_names);
-    const all = sortChannels(await dbFind(db.iptvChannels, { type: "live" }), "list").filter(c => !markDividers([c], divNames)[0].divider);
+    let filterUser = null;
+    if (typeof config.ha_live_user === "string" && config.ha_live_user.trim()) {
+      filterUser = await dbFindOne(db.users, { username: config.ha_live_user.trim() });
+      // A named user that doesn't exist (typo, deleted) or has no IPTV access gets an empty list,
+      // never the unfiltered one.
+      if (!filterUser || !userHasIptvAccess(filterUser)) return res.json({ channels: [], total: 0, offset: opts.offset, limit: opts.limit, groups: [] });
+    }
+    const sorted = sortChannels(await dbFind(db.iptvChannels, { type: "live" }), "list").filter(c => !markDividers([c], divNames)[0].divider);
+    const { channels: all, groups } = groupedLive(sorted, filterUser);
     const { page, total } = pickLivePage(all, opts);
     // EPG only for the channels on this page (matched on tvg_id), not the whole programme table.
     const now = Date.now();
@@ -1536,7 +1546,7 @@ app.get("/api/ha/live", async (req, res) => {
     }
     res.json({
       channels: page.map(c => liveChannel(c, c.tvg_id ? nowNext(byTvg.get(c.tvg_id), now) : null)),
-      total, offset: opts.offset, limit: opts.limit, groups: liveGroups(all)
+      total, offset: opts.offset, limit: opts.limit, groups
     });
   } catch (e) { res.status(500).json({ error: "Kunde inte läsa kanallistan" }); }
 });

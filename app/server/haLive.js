@@ -5,10 +5,13 @@
 //
 // The endpoint is OFF unless config.ha_library_key is set (same key and same local-only rule as
 // /api/ha/library), so nothing changes on installs that don't configure it (Windows included).
-// Only whitelisted fields leave the server. NEVER the stream address (`url`), the playlist address
-// or anything with the provider's login: the channel `url` field is not read at all here, and a
+// Optional config.ha_live_user (a username) makes the list follow that user's chosen TV groups, like
+// the web does; without it nothing is hidden. Only whitelisted fields leave the server. NEVER the
+// stream address (`url`), the playlist address or anything with the provider's login: the channel `url` field is not read at all here, and a
 // logo address is only passed on when it is a plain http(s) address without a login, query string
 // or fragment (provider logins usually travel in those).
+
+const { filterVisibleGroups } = require("./iptvOrder");
 
 const str = (v, max) => (typeof v === "string" && v ? v.slice(0, max) : null);
 const num = v => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Number(v) : null);
@@ -35,24 +38,34 @@ function liveQuery(q) {
   return { group, text, limit, offset };
 }
 
-// channels: live channels already sorted in the provider's order and without dividers.
+// The group a live channel belongs to, the same key the web client uses (/api/iptv/groups): the
+// detected country when there is one, otherwise the provider's group-title.
+const groupKey = c => (c.country ? c.country : c.group);
+
+// Applies the web's group view to live channels that are already sorted in the provider's order
+// and have no dividers. Groups are counted per groupKey and sorted A-Z like /api/iptv/groups.
+// user (optional): the account whose "TV-länder och språk" choice (iptv_group_filter /
+// iptv_visible_groups) should apply; channels in hidden groups are dropped, so they are gone from
+// the list, the counts and the search alike. Without a user nothing is hidden. The user record is
+// only read for that choice and is never part of the result.
+// Returns { channels, groups: [{ name, count }] }.
+function groupedLive(channels, user) {
+  const live = (channels || []).filter(c => c && c._id && (c.type || "live") === "live");
+  const counts = new Map();
+  for (const c of live) { const k = groupKey(c); counts.set(k, (counts.get(k) || 0) + 1); }
+  const all = [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const groups = user ? filterVisibleGroups(all, user) : all;
+  const visible = new Set(groups.map(g => g.name));
+  return { channels: live.filter(c => visible.has(groupKey(c))), groups };
+}
+
+// channels: the live channels from groupedLive (hidden groups already gone).
 // Returns { page, total } where page is the slice to show (still full records; use liveChannel).
 function pickLivePage(channels, opts) {
   let list = (channels || []).filter(c => c && c._id && (c.type || "live") === "live");
-  if (opts.group) list = list.filter(c => c.group === opts.group);
+  if (opts.group) list = list.filter(c => groupKey(c) === opts.group);
   if (opts.text) list = list.filter(c => String(c.name || "").toLowerCase().includes(opts.text));
   return { page: list.slice(opts.offset, opts.offset + opts.limit), total: list.length };
-}
-
-// Groups with a channel count, in the provider's order of first appearance (names and counts only).
-function liveGroups(channels) {
-  const seen = new Map();
-  for (const c of channels || []) {
-    if (!c || (c.type || "live") !== "live") continue;
-    const name = str(c.group, 120) || "Övrigt";
-    seen.set(name, (seen.get(name) || 0) + 1);
-  }
-  return [...seen].map(([name, count]) => ({ name, count }));
 }
 
 // What is on now and next for one channel, from that channel's programmes (matched on tvg_id by
@@ -76,10 +89,10 @@ function liveChannel(c, epg) {
     id: c._id,
     name: str(c.name, 120) || "Okänd kanal",
     logo: safeLogo(c.logo),
-    group: str(c.group, 120) || "Övrigt",
+    group: str(groupKey(c), 120) || "Övrigt",
     now: epg && epg.now ? { title: epg.now.title, start: epg.now.start, stop: epg.now.stop } : null,
     next: epg && epg.next ? { title: epg.next.title, start: epg.next.start } : null
   };
 }
 
-module.exports = { safeLogo, liveQuery, pickLivePage, liveGroups, nowNext, liveChannel };
+module.exports = { safeLogo, liveQuery, groupKey, groupedLive, pickLivePage, nowNext, liveChannel };
