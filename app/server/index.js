@@ -1512,6 +1512,35 @@ app.get("/api/ha/library/:id", async (req, res) => {
   } catch (e) { res.status(500).json({ error: "Kunde inte läsa biblioteket" }); }
 });
 
+// Read-only live-TV channel list for the dashboard (id, name, logo, group, EPG now/next). Same key
+// and local-only rule as /api/ha/library. Never the stream address or anything from the provider's
+// login: see haLive.js. Provider order, dividers left out, live channels only.
+const { liveQuery, pickLivePage, liveGroups, nowNext, liveChannel } = require("./haLive");
+app.get("/api/ha/live", async (req, res) => {
+  if (!haLibraryAuth(req, res)) return;
+  try {
+    const opts = liveQuery(req.query);
+    if (!config.iptv_enabled) return res.json({ channels: [], total: 0, offset: opts.offset, limit: opts.limit, groups: [] });
+    const divNames = dividerNames(config.iptv_divider_names);
+    const all = sortChannels(await dbFind(db.iptvChannels, { type: "live" }), "list").filter(c => !markDividers([c], divNames)[0].divider);
+    const { page, total } = pickLivePage(all, opts);
+    // EPG only for the channels on this page (matched on tvg_id), not the whole programme table.
+    const now = Date.now();
+    const tvgIds = [...new Set(page.map(c => c.tvg_id).filter(Boolean))];
+    const byTvg = new Map();
+    if (tvgIds.length) {
+      for (const p of await dbFind(db.epgProgrammes, { channel_id: { $in: tvgIds }, $or: [{ stop: { $gt: now } }, { stop: null }] })) {
+        if (!byTvg.has(p.channel_id)) byTvg.set(p.channel_id, []);
+        byTvg.get(p.channel_id).push(p);
+      }
+    }
+    res.json({
+      channels: page.map(c => liveChannel(c, c.tvg_id ? nowNext(byTvg.get(c.tvg_id), now) : null)),
+      total, offset: opts.offset, limit: opts.limit, groups: liveGroups(all)
+    });
+  } catch (e) { res.status(500).json({ error: "Kunde inte läsa kanallistan" }); }
+});
+
 // First audio stream of a file (codec, profile, channels), read once with ffprobe (15 s limit,
 // background, one at a time per item) and stored on the media item as audio_info. Used only for
 // the Home Assistant quality line. A failure is not stored, so a later poll tries again.
